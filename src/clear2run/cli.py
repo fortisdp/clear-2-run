@@ -1,6 +1,7 @@
 """Команды проекта. Запуск: uv run clear2run <команда>."""
 
 from pathlib import Path
+from typing import Annotated
 
 import httpx
 import typer
@@ -8,6 +9,7 @@ import typer
 from clear2run.config import Settings
 from clear2run.corpus.clean import build_google, save_sections
 from clear2run.corpus.download import HEADERS, crawl, load_pages
+from clear2run.corpus.meta import build_meta, import_pages
 from clear2run.corpus.sources import GOOGLE
 from clear2run.doctor import run_checks
 
@@ -17,7 +19,8 @@ corpus_app = typer.Typer(no_args_is_help=True, help="Сбор и очистка 
 app.add_typer(corpus_app, name="corpus")
 
 RAW_GOOGLE = Path("data/raw/google")
-CORPUS_GOOGLE = Path("data/corpus/google.json")
+RAW_META = Path("data/raw/meta")
+CORPUS = Path("data/corpus")
 
 
 @app.callback()
@@ -46,11 +49,33 @@ def download(
 
 
 @corpus_app.command()
+def import_meta(
+    folder: Annotated[
+        Path, typer.Argument(exists=True, file_okay=False, help="Папка со страницами Meta.")
+    ],
+) -> None:
+    """Забрать страницы Meta, сохранённые в браузере, в data/raw/meta."""
+    try:
+        pages = import_pages(folder, RAW_META)
+    except ValueError as error:
+        typer.echo(f"Ошибка: {error}")
+        raise typer.Exit(code=1) from error
+    typer.echo(f"Страниц: {len(pages)}")
+
+
+@corpus_app.command()
 def build() -> None:
-    """Очистить скачанные страницы и собрать data/corpus/google.json."""
-    sections = build_google(load_pages(RAW_GOOGLE))
-    if not sections:
-        typer.echo("Нет скачанных страниц. Сначала: uv run clear2run corpus download")
+    """Очистить сохранённые страницы и собрать data/corpus/google.json и meta.json."""
+    corpora = {
+        "google": build_google(load_pages(RAW_GOOGLE)),
+        "meta": build_meta(load_pages(RAW_META)),
+    }
+    for platform, sections in corpora.items():
+        if not sections:
+            typer.echo(f"{platform}: нет скачанных страниц, пропускаю")
+            continue
+        path = CORPUS / f"{platform}.json"
+        save_sections(path, sections)
+        typer.echo(f"{platform}: разделов {len(sections)}, файл {path}")
+    if not any(corpora.values()):
         raise typer.Exit(code=1)
-    save_sections(CORPUS_GOOGLE, sections)
-    typer.echo(f"Разделов: {len(sections)}, файл: {CORPUS_GOOGLE}")
