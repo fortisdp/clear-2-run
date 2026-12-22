@@ -1,0 +1,35 @@
+[project]
+name = "clear2run"
+version = "0.1.0"
+description = "RAG service that checks ad copy against Meta and Google Ads policies, with verbatim citations"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "anthropic>=2.24.0",
+    "pydantic-settings>=2.16.4",
+    "qdrant-client>=1.21.0",
+    "typer>=0.29.5",
+    "voyageai>=0.6.1",
+]
+
+[project.scripts]
+clear2run = "clear2run.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
