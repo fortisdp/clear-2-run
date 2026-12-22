@@ -6,6 +6,7 @@ from typing import Annotated
 import httpx
 import typer
 
+from clear2run.chunking import histogram, is_procedure, load_sections, make_chunks, save_chunks
 from clear2run.config import Settings
 from clear2run.corpus.clean import build_google, save_sections
 from clear2run.corpus.download import HEADERS, crawl, load_pages
@@ -21,6 +22,7 @@ app.add_typer(corpus_app, name="corpus")
 RAW_GOOGLE = Path("data/raw/google")
 RAW_META = Path("data/raw/meta")
 CORPUS = Path("data/corpus")
+CHUNKS = Path("data/chunks.jsonl")
 
 
 @app.callback()
@@ -36,6 +38,22 @@ def doctor() -> None:
         typer.echo(f"{'OK    ' if result.ok else 'ОШИБКА'}  {result.name}: {result.detail}")
     if not all(result.ok for result in results):
         raise typer.Exit(code=1)
+
+
+@app.command()
+def chunk() -> None:
+    """Нарезать правила на чанки: data/chunks.jsonl и гистограмма длин."""
+    files = sorted(CORPUS.glob("*.json"))
+    if not files:
+        typer.echo("Нет правил в data/corpus. Сначала запусти: uv run clear2run corpus build")
+        raise typer.Exit(code=1)
+    sections = [section for file in files for section in load_sections(file)]
+    chunks = make_chunks(sections)
+    save_chunks(CHUNKS, chunks)
+    skipped = sum(is_procedure(section) for section in sections)
+    typer.echo(f"Разделов: {len(sections)}, из них инструкций без правил: {skipped}")
+    typer.echo(f"Чанков: {len(chunks)}, файл {CHUNKS}\n\nДлина в токенах:")
+    typer.echo("\n".join(histogram(chunks)))
 
 
 @corpus_app.command()
