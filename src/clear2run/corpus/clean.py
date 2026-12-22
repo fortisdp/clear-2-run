@@ -108,6 +108,13 @@ class SectionBuilder:
         self.lines: list[str] = []
         self.sections: list[tuple[list[str], str | None, str]] = []
 
+    def title_level(self, tag: Tag) -> int | None:
+        """Уровень заголовка или None, если это обычный текст."""
+        return HEADINGS.get(tag.name)
+
+    def is_block(self, tag: Tag) -> bool:
+        return tag.name in BLOCKS
+
     def flush(self) -> None:
         path = [title for _, title, _ in self.stack]
         if self.lines and not any(title.lower() in SKIP_SECTIONS for title in path):
@@ -143,18 +150,23 @@ class SectionBuilder:
     def walk_list(self, tag: Tag, depth: int) -> None:
         if is_menu(tag):
             return
-        for item in tag.find_all("li", recursive=False):
-            nested = item.find_all(["ul", "ol"])
-            nested = [n for n in nested if n.find_parent("li") is item]
-            own_text = "".join(inline_text(c) for c in item.children if c not in nested)
-            # Вложенный список может лежать глубже, например внутри blockquote.
-            deep = [n for n in nested if n.parent is not item]
-            if deep:
-                for inner in deep:
-                    own_text = own_text.replace(inline_text(inner), " ")
-            self.add_line(own_text, "  " * depth + "- ")
-            for inner in nested:
-                self.walk_list(inner, depth + 1)
+        for child in tag.find_all(True, recursive=False):
+            if child.name in {"ul", "ol"}:  # список прямо внутри списка, без своего пункта
+                self.walk_list(child, depth + 1)
+            elif child.name != "li":  # обёртка вокруг пунктов
+                self.walk_list(child, depth)
+            else:
+                self.walk_item(child, depth)
+
+    def walk_item(self, item: Tag, depth: int) -> None:
+        nested = [n for n in item.find_all(["ul", "ol"]) if n.find_parent("li") is item]
+        own_text = "".join(inline_text(c) for c in item.children if c not in nested)
+        for inner in nested:
+            if inner.parent is not item:  # вложенный список лежит глубже, например в blockquote
+                own_text = own_text.replace(inline_text(inner), " ")
+        self.add_line(own_text, "  " * depth + "- ")
+        for inner in nested:
+            self.walk_list(inner, depth + 1)
 
     def walk_table(self, tag: Tag) -> None:
         for row in tag.find_all("tr"):
@@ -183,23 +195,28 @@ class SectionBuilder:
                 end_paragraph()
                 self.walk_expandable(child, content)
                 consumed = content
-            elif child.name in HEADINGS:
+            elif (level := self.title_level(child)) is not None:
                 end_paragraph()
                 if squash(child.get_text()).lower() in MENU_TITLES:
                     continue
-                self.open_heading(child, HEADINGS[child.name])
+                self.open_heading(child, level)
             elif child.name in {"ul", "ol"}:
                 end_paragraph()
                 self.walk_list(child, 0)
             elif child.name == "table":
                 end_paragraph()
                 self.walk_table(child)
-            elif child.name in BLOCKS:
+            elif self.is_block(child):
                 end_paragraph()
                 self.walk(child)
             else:
                 inline.append(inline_text(child))
         end_paragraph()
+
+
+def make_section(platform: str, path: list[str], text: str, url: str, fetched_at: str) -> Section:
+    content_hash = hashlib.sha256(text.encode()).hexdigest()
+    return Section(platform, path, text, url, fetched_at, content_hash)
 
 
 def parse_google(page: RawPage) -> list[Section]:
@@ -214,13 +231,12 @@ def parse_google(page: RawPage) -> list[Section]:
     canonical = soup.find("link", rel="canonical")
     url = canonical["href"] if canonical else page.url
     return [
-        Section(
-            platform="google",
-            path=["Google Ads", *path],
-            text=text,
-            url=f"{url}#{anchor}" if anchor else url,
-            fetched_at=page.fetched_at,
-            content_hash=hashlib.sha256(text.encode()).hexdigest(),
+        make_section(
+            "google",
+            ["Google Ads", *path],
+            text,
+            f"{url}#{anchor}" if anchor else url,
+            page.fetched_at,
         )
         for path, anchor, text in builder.sections
     ]
