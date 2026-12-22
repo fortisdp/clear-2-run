@@ -6,6 +6,8 @@ SITE = "https://transparency.meta.com/policies/ad-standards"
 INDEX = f"""<main><h1>Introduction to the Advertising Standards</h1>
 <div><div>Dating Ads</div><div><div>Short dating rule.</div>
 <div><a href="{SITE}/restricted/dating-ads/"><b>Learn more</b></a></div></div></div>
+<p>See
+<a href="https://transparency.meta.com/policies/community-standards/dating/">Dating ads</a></p>
 <div><div>Profanity</div><div><span>Ads must not contain profanity.</span>
 <div><a href="{SITE}/objectionable/profanity/"><b>Learn more</b></a></div></div></div></main>"""
 DETAIL = """<main><h1>Dating Ads</h1><div id="Today-tabpanel">
@@ -15,6 +17,12 @@ DETAIL = """<main><h1>Dating Ads</h1><div id="Today-tabpanel">
 </div></div>
 </div><div><span>AGE</span><span>✅ "Meet seniors"</span><span>❌ "Are you 18?"</span></div>
 <div><a href="/enforcement/"><div>Enforcement</div></a></div></main>"""
+COMMUNITY = """<main><nav><a href="/policies/community-standards/">Community Standards</a></nav>
+<h1>Dating ads</h1><div id="Today-tabpanel">
+<div><div class="big">Policy rationale</div><span>We protect users.</span></div>
+<div><div class="small">We do not allow:</div><div><span>Deceptive tactics</span></div>
+<div><span><b>Romance content</b></span></div>
+<div><span>Fake love</span></div></div></div></main>"""
 
 
 @pytest.fixture
@@ -57,3 +65,23 @@ def test_main_page_is_required(saved, tmp_path):
     (saved / "Introduction.htm").unlink()
     with pytest.raises(ValueError, match="главной"):
         import_pages(saved, tmp_path / "raw")
+
+
+def test_community_page_with_same_title_is_separate(saved, tmp_path):
+    (saved / "Community.html").write_text(COMMUNITY)
+    pages = import_pages(saved, tmp_path / "raw")
+    assert sorted(page.page_id for page in pages) == [
+        "community-standards-dating",
+        "index",
+        "restricted-dating-ads",
+    ]
+    sections = {
+        " › ".join(section.path[2:]): section.text
+        for section in build_meta(pages)
+        if section.path[1] == "Community Standards"
+    }
+    assert sections == {
+        "Dating ads › Policy rationale": "We protect users.",
+        "Dating ads › We do not allow": "Deceptive tactics",
+        "Dating ads › We do not allow › Romance content": "Fake love",
+    }

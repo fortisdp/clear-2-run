@@ -15,6 +15,10 @@ from clear2run.corpus.clean import BLOCKS, Section, SectionBuilder, make_section
 from clear2run.corpus.download import RawPage, save_page
 
 POLICY_URL = re.compile(r"https://transparency\.meta\.com(?:/en-gb)?/policies/ad-standards/(.+?)/?")
+COMMUNITY_URL = re.compile(
+    r"https://transparency\.meta\.com(?:/en-gb)?/policies/community-standards/([^/]+)/?"
+)
+COMMUNITY_ROOT = "https://transparency.meta.com/en-gb/policies/community-standards/"
 INDEX_ID = "index"
 INDEX_URL = "https://transparency.meta.com/en-gb/policies/ad-standards/"
 EXAMPLE_MARKS = {"✅": "[allowed]", "❌": "[not allowed]"}
@@ -47,31 +51,53 @@ def read_index(html: str) -> dict[str, tuple[str, str, str]]:
     return topics
 
 
+def read_community_links(html: str) -> dict[str, str]:
+    """Общие правила Meta, на которые ссылается главная: название в нижнем регистре -> адрес."""
+    return {
+        squash(link.get_text()).lower(): COMMUNITY_ROOT + match.group(1) + "/"
+        for link in BeautifulSoup(html, "lxml").find_all("a", href=True)
+        if (match := COMMUNITY_URL.fullmatch(link["href"]))
+    }
+
+
+def is_community_page(soup: BeautifulSoup) -> bool:
+    """Одинаковые названия есть и в рекламных, и в общих правилах. Различаем по «крошкам» сверху."""
+    nav = soup.find("h1").find_previous("nav")
+    return nav is not None and any("/community-standards" in a["href"] for a in nav("a", href=True))
+
+
 def import_pages(source: Path, folder: Path) -> list[RawPage]:
     """Переносит сохранённые в браузере страницы в data/raw/meta и находит их адреса."""
     files = [f for f in sorted(source.iterdir()) if f.suffix.lower() in {".html", ".htm"}]
-    html_by_title = {}
+    index = None
+    policies = []
     for file in files:
         html = file.read_text(encoding="utf-8")
-        title = page_title(BeautifulSoup(html, "lxml"))
+        soup = BeautifulSoup(html, "lxml")
+        title = page_title(soup).lower()
         if not title:
             raise ValueError(
                 f"в файле «{file.name}» нет текста правил. "
                 "Сохрани страницу в формате «Веб-страница, полностью»"
             )
         saved_at = datetime.fromtimestamp(file.stat().st_mtime, UTC).isoformat(timespec="seconds")
-        html_by_title[title.lower()] = (file.name, html, saved_at)
-
-    if INDEX_TITLE not in html_by_title:
+        if title == INDEX_TITLE:
+            index = RawPage(INDEX_ID, INDEX_URL, saved_at, html)
+        else:
+            policies.append((file.name, title, is_community_page(soup), saved_at, html))
+    if index is None:
         raise ValueError(f"в папке нет главной страницы правил: {INDEX_URL}")
-    _, index_html, index_saved_at = html_by_title.pop(INDEX_TITLE)
-    pages = [RawPage(INDEX_ID, INDEX_URL, index_saved_at, index_html)]
-    topics = read_index(index_html)
-    for title, (file_name, html, saved_at) in html_by_title.items():
-        if title not in topics:
+
+    ad_urls = {title: url for title, (_, _, url) in read_index(index.html).items()}
+    community_urls = read_community_links(index.html)
+    pages = [index]
+    for file_name, title, is_community, saved_at, html in policies:
+        url = (community_urls if is_community else ad_urls).get(title)
+        if url is None:
             raise ValueError(f"не нашёл страницу «{file_name}» в списке правил на главной")
-        url = topics[title][2]
-        page_id = url.removeprefix(INDEX_URL).strip("/").replace("/", "-").lower()
+        root = COMMUNITY_ROOT if is_community else INDEX_URL
+        slug = url.removeprefix(root).strip("/").replace("/", "-").lower()
+        page_id = f"community-standards-{slug}" if is_community else slug
         pages.append(RawPage(page_id, url, saved_at, html))
     for page in pages:
         save_page(folder, page)
@@ -86,7 +112,15 @@ class MetaBuilder(SectionBuilder):
 
     topic_class: list[str] | None = None
 
+    def __init__(self, page_title: str, bold_titles: bool = False) -> None:
+        super().__init__(page_title)
+        self.bold_titles = bold_titles  # в общих правилах подпункты названы жирным шрифтом
+
     def title_level(self, tag: Tag) -> int | None:
+        if self.bold_titles and tag.name == "span":
+            bold = tag.find("b")
+            if bold is not None and squash(bold.get_text()) == squash(tag.get_text()):
+                return 4
         only_text = not tag.find(True) and squash(tag.get_text())
         if not only_text:
             return None
@@ -137,9 +171,15 @@ def parse_meta(page: RawPage) -> list[Section]:
     title, content = page_title(soup), soup.find(id="Today-tabpanel")
     if not title or content is None:
         raise ValueError(f"не нашёл текст правил на странице {page.url}: изменилась вёрстка?")
-    builder = MetaBuilder(title)
+    is_community = page.url.startswith(COMMUNITY_ROOT)
+    builder = MetaBuilder(title, bold_titles=is_community)
     builder.walk(content)
     builder.flush()
+    if is_community:
+        return [
+            make_section("meta", community_path(path), text, page.url, page.fetched_at)
+            for path, _, text in builder.sections
+        ]
     sections = []
     for path, _, text in builder.sections:
         if len(path) > 1 and path[1].lower() == title.lower():
@@ -150,6 +190,14 @@ def parse_meta(page: RawPage) -> list[Section]:
     for path, text in parse_examples(main, title):
         sections.append(make_section("meta", ["Meta", *path], text, page.url, page.fetched_at))
     return sections
+
+
+def community_path(path: list[str]) -> list[str]:
+    """«Policy rationale» открывает страницу, но сами запреты к этому пояснению не относятся."""
+    title, *rest = path
+    if len(rest) > 1 and rest[0] == "Policy rationale":
+        rest = rest[1:]
+    return ["Meta", "Community Standards", title, *(part.rstrip(":") for part in rest)]
 
 
 def build_meta(pages: Iterable[RawPage]) -> list[Section]:
